@@ -7,11 +7,15 @@ use futures::TryStreamExt;
 use reth_ethereum::{
     EthPrimitives,
     chainspec::EthChainSpec,
-    exex::{ExExContext, ExExEvent, ExExHead, ExExNotification, ExExNotificationsStream},
+    exex::{
+        BackfillJobFactory, ExExContext, ExExEvent, ExExHead, ExExNotification,
+        ExExNotificationsStream,
+    },
     node::api::{FullNodeComponents, NodeTypes},
 };
 use reth_execution_types::Chain;
-use reth_stages_types::ExecutionStageThresholds;
+use reth_stages_types::{ExecutionStageThresholds, StageId};
+use reth_storage_api::StageCheckpointReader;
 use tracing::info;
 
 use crate::{
@@ -27,7 +31,7 @@ pub async fn sqlite_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = 
     let mut store = SqliteStore::open(&database_path)?;
     info!(path = %database_path.display(), "sqlite ExEx started");
 
-    let head = if let Some((number, hash)) = store.processed_tip()? {
+    let mut head = if let Some((number, hash)) = store.processed_tip()? {
         let hash = hash.parse::<B256>()?;
         info!(number, hash = %hash, "resuming from sqlite tip");
         ExExHead::new(BlockNumHash::new(number, hash))
@@ -36,6 +40,29 @@ pub async fn sqlite_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = 
         info!(hash = %hash, "starting from genesis");
         ExExHead::new(BlockNumHash::new(0, hash))
     };
+    let execution_tip = ctx
+        .provider()
+        .get_stage_checkpoint(StageId::Execution)?
+        .map(|checkpoint| checkpoint.block_number)
+        .unwrap_or(0);
+    if head.block.number < execution_tip {
+        let thresholds = ExecutionStageThresholds {
+            max_blocks: Some(1),
+            ..Default::default()
+        };
+        let backfill = BackfillJobFactory::new(ctx.evm_config().clone(), ctx.provider().clone())
+            .with_thresholds(thresholds)
+            .backfill(head.block.number + 1..=execution_tip);
+
+        for chain in backfill {
+            let chain = chain?;
+            info!(chain = ?chain.range(), blocks = chain.len(), "backfilling to execution checkpoint");
+            head = ExExHead::new(chain.tip().num_hash());
+            let rows = extract_chain(&chain)?;
+            store.write_chain(&rows)?;
+        }
+    }
+
     ctx.send_finished_height(head.block)?;
     if head.block.number < ctx.head.number {
         ctx.catch_up_notifications_with_head(head)?;

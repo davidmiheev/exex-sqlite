@@ -3084,6 +3084,7 @@ dependencies = [
  "reth-ethereum",
  "reth-execution-types",
  "reth-stages-types",
+ "reth-storage-api",
  "rusqlite",
  "serde_json",
  "thiserror 2.0.21",

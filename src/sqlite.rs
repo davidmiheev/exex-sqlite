@@ -132,6 +132,7 @@ impl SqliteStore {
     pub fn revert_chain(&mut self, reverted: &[RevertedBlockRef]) -> Result<(), StoreError> {
         let tx = self.connection.transaction()?;
         delete_reverted(&tx, reverted)?;
+        update_meta_to_tip(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -285,6 +286,31 @@ fn insert_block(tx: &rusqlite::Transaction<'_>, rows: &BlockRows) -> Result<(), 
     Ok(())
 }
 
+fn update_meta_to_tip(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    let tip = tx
+        .query_row(
+            "SELECT number, hash FROM blocks ORDER BY number DESC LIMIT 1",
+            [],
+            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+
+    if let Some((number, hash)) = tip {
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES
+             ('last_processed_number', ?1), ('last_processed_hash', ?2)",
+            params![number.to_string(), hash],
+        )?;
+    } else {
+        tx.execute(
+            "DELETE FROM meta WHERE key IN ('last_processed_number', 'last_processed_hash')",
+            [],
+        )?;
+    }
+
+    Ok(())
+}
+
 fn delete_reverted(
     tx: &rusqlite::Transaction<'_>,
     reverted: &[RevertedBlockRef],
@@ -372,6 +398,29 @@ mod tests {
             .unwrap();
         assert_eq!(count, 2);
         assert_eq!(store.processed_height().unwrap(), Some(2));
+    }
+
+    #[test]
+    fn revert_updates_processed_height() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        store
+            .write_chain(&[block(1, "0xa"), block(2, "0xb")])
+            .unwrap();
+        store
+            .revert_chain(&[RevertedBlockRef {
+                number: 2,
+                hash: "0xb".to_string(),
+            }])
+            .unwrap();
+        assert_eq!(store.processed_height().unwrap(), Some(1));
+
+        store
+            .revert_chain(&[RevertedBlockRef {
+                number: 1,
+                hash: "0xa".to_string(),
+            }])
+            .unwrap();
+        assert_eq!(store.processed_height().unwrap(), None);
     }
 
     #[test]

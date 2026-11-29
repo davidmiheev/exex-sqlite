@@ -59,6 +59,11 @@ pub async fn sqlite_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = 
             ExExNotification::ChainReverted { old } => {
                 info!(reverted_chain = ?old.range(), "received revert");
                 store.revert_chain(&reverted_refs(old.as_ref()))?;
+                let first = old.first();
+                ctx.send_finished_height(BlockNumHash::new(
+                    first.number().saturating_sub(1),
+                    first.parent_hash(),
+                ))?;
             }
         }
 

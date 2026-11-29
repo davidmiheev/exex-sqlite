@@ -61,14 +61,17 @@ pub fn extract_chain(chain: &Chain<EthPrimitives>) -> eyre::Result<Vec<BlockRows
         let hash = block.hash().to_string();
         let mut transactions = Vec::new();
 
-        for (tx_index, (tx, receipt)) in
-            block.body().transactions().zip(receipts.iter()).enumerate()
+        for (tx_index, ((sender, tx), receipt)) in block
+            .transactions_with_sender()
+            .zip(receipts.iter())
+            .enumerate()
         {
             transactions.push(TransactionRow {
                 block_number: number,
                 block_hash: hash.clone(),
                 tx_index: tx_index as u64,
                 tx_hash: tx.tx_hash().to_string(),
+                sender: sender.to_string(),
                 json: serde_json::to_string(tx)?,
                 receipt_json: Some(serde_json::to_string(receipt)?),
             });

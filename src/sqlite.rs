@@ -27,6 +27,7 @@ pub struct TransactionRow {
     pub block_hash: String,
     pub tx_index: u64,
     pub tx_hash: String,
+    pub sender: String,
     pub json: String,
     pub receipt_json: Option<String>,
 }
@@ -177,6 +178,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     block_hash TEXT NOT NULL,
     tx_index INTEGER NOT NULL,
     tx_hash TEXT NOT NULL,
+    sender TEXT NOT NULL,
     json TEXT NOT NULL,
     receipt_json TEXT,
     PRIMARY KEY (block_number, tx_index)
@@ -207,6 +209,7 @@ CREATE TABLE IF NOT EXISTS storage_changes (
 );
 
 CREATE INDEX IF NOT EXISTS transactions_hash_idx ON transactions(tx_hash);
+CREATE INDEX IF NOT EXISTS transactions_sender_idx ON transactions(sender);
 CREATE INDEX IF NOT EXISTS account_changes_address_idx ON account_changes(address);
 CREATE INDEX IF NOT EXISTS storage_changes_address_slot_idx ON storage_changes(address, slot);
 "#;
@@ -227,13 +230,14 @@ fn insert_block(tx: &rusqlite::Transaction<'_>, rows: &BlockRows) -> Result<(), 
     for transaction in &rows.transactions {
         tx.execute(
             "INSERT OR REPLACE INTO transactions
-             (block_number, block_hash, tx_index, tx_hash, json, receipt_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             (block_number, block_hash, tx_index, tx_hash, sender, json, receipt_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 transaction.block_number,
                 transaction.block_hash,
                 transaction.tx_index,
                 transaction.tx_hash,
+                transaction.sender,
                 transaction.json,
                 transaction.receipt_json
             ],
@@ -348,6 +352,7 @@ mod tests {
                 block_hash: hash.to_string(),
                 tx_index: 0,
                 tx_hash: format!("0xtx{number}"),
+                sender: "0x0000000000000000000000000000000000000002".to_string(),
                 json: "{}".to_string(),
                 receipt_json: Some("{}".to_string()),
             }],

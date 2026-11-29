@@ -24,7 +24,7 @@ Tables:
 
 - `meta`: last processed block number and hash.
 - `blocks`: canonical headers keyed by number, with hash, parent hash, timestamp, and the full header JSON.
-- `transactions`: transactions keyed by `(block_number, tx_index)`, with transaction hash plus transaction and receipt JSON.
+- `transactions`: transactions keyed by `(block_number, tx_index)`, with transaction hash, recovered sender, plus transaction and receipt JSON.
 - `account_changes`: nonce, balance, code hash, and account status keyed by `(block_number, address)`.
 - `storage_changes`: old and new slot values keyed by `(block_number, address, slot)`.
 

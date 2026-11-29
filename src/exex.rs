@@ -6,10 +6,12 @@ use alloy_primitives::B256;
 use futures::TryStreamExt;
 use reth_ethereum::{
     EthPrimitives,
-    exex::{ExExContext, ExExEvent, ExExHead, ExExNotification},
+    chainspec::EthChainSpec,
+    exex::{ExExContext, ExExEvent, ExExHead, ExExNotification, ExExNotificationsStream},
     node::api::{FullNodeComponents, NodeTypes},
 };
 use reth_execution_types::Chain;
+use reth_stages_types::ExecutionStageThresholds;
 use tracing::info;
 
 use crate::{
@@ -25,12 +27,21 @@ pub async fn sqlite_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = 
     let mut store = SqliteStore::open(&database_path)?;
     info!(path = %database_path.display(), "sqlite ExEx started");
 
-    if let Some((number, hash)) = store.processed_tip()? {
+    let head = if let Some((number, hash)) = store.processed_tip()? {
         let hash = hash.parse::<B256>()?;
-        let head = ExExHead::new(BlockNumHash::new(number, hash));
         info!(number, hash = %hash, "resuming from sqlite tip");
-        ctx.catch_up_notifications_with_head(head)?;
-    }
+        ExExHead::new(BlockNumHash::new(number, hash))
+    } else {
+        let hash = ctx.config.chain.genesis_hash();
+        info!(hash = %hash, "starting from genesis");
+        ExExHead::new(BlockNumHash::new(0, hash))
+    };
+    ctx.catch_up_notifications_with_head(head)?;
+    ctx.notifications
+        .set_backfill_thresholds(ExecutionStageThresholds {
+            max_blocks: Some(1),
+            ..Default::default()
+        });
 
     while let Some(notification) = ctx.notifications.try_next().await? {
         match &notification {

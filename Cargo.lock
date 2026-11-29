@@ -3083,6 +3083,7 @@ dependencies = [
  "futures",
  "reth-ethereum",
  "reth-execution-types",
+ "reth-stages-types",
  "rusqlite",
  "serde_json",
  "thiserror 2.0.21",

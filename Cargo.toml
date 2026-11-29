@@ -10,6 +10,7 @@ default = ["reth"]
 reth = [
     "dep:reth-ethereum",
     "dep:reth-execution-types",
+    "dep:reth-stages-types",
     "dep:alloy-consensus",
     "dep:alloy-eips",
     "dep:alloy-primitives",
@@ -26,6 +27,7 @@ thiserror = "2"
 # reth integration
 reth-ethereum = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0", features = ["full", "cli"], optional = true }
 reth-execution-types = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0", features = ["serde"], optional = true }
+reth-stages-types = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0", optional = true }
 alloy-consensus = { version = "2.5.0", features = ["serde"], optional = true }
 alloy-eips = { version = "2.5.0", optional = true }
 alloy-primitives = { version = "1.6.1", optional = true }

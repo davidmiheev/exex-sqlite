@@ -37,6 +37,7 @@ Generate a shared Engine API secret, start this reth binary, then connect Lighth
 ```sh
 mkdir -p .testnet
 openssl rand -hex 32 > .testnet/jwtsecret
+chmod 600 .testnet/jwtsecret
 
 EXEX_SQLITE_PATH=.testnet/exex.sqlite cargo run --release -- node \
   --chain sepolia \

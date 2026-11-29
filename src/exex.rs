@@ -1,8 +1,11 @@
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use alloy_consensus::BlockHeader;
 use alloy_eips::BlockNumHash;
-use alloy_primitives::B256;
+use alloy_primitives::{Address, B256, U256};
 use futures::TryStreamExt;
 use reth_ethereum::{
     EthPrimitives,
@@ -15,7 +18,7 @@ use reth_ethereum::{
 };
 use reth_execution_types::Chain;
 use reth_stages_types::{ExecutionStageThresholds, StageId};
-use reth_storage_api::StageCheckpointReader;
+use reth_storage_api::{StageCheckpointReader, StorageChangeSetReader};
 use tracing::info;
 
 use crate::{
@@ -58,7 +61,7 @@ pub async fn sqlite_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = 
             let chain = chain?;
             info!(chain = ?chain.range(), blocks = chain.len(), "backfilling to execution checkpoint");
             head = ExExHead::new(chain.tip().num_hash());
-            let rows = extract_chain(&chain)?;
+            let rows = extract_node_chain(&ctx, &chain)?;
             store.write_chain(&rows)?;
         }
     }
@@ -79,13 +82,13 @@ pub async fn sqlite_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = 
         match &notification {
             ExExNotification::ChainCommitted { new } => {
                 info!(chain = ?new.range(), blocks = new.len(), "received committed chain");
-                let rows = extract_chain(new.as_ref())?;
+                let rows = extract_node_chain(&ctx, new.as_ref())?;
                 store.write_chain(&rows)?;
             }
             ExExNotification::ChainReorged { old, new } => {
                 info!(from_chain = ?old.range(), to_chain = ?new.range(), "received reorg");
                 let reverted = reverted_refs(old.as_ref());
-                let rows = extract_chain(new.as_ref())?;
+                let rows = extract_node_chain(&ctx, new.as_ref())?;
                 store.replace_chain(&reverted, &rows)?;
             }
             ExExNotification::ChainReverted { old } => {
@@ -108,8 +111,42 @@ pub async fn sqlite_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = 
     Ok(())
 }
 
+fn extract_node_chain<Node: FullNodeComponents<Types: NodeTypes<Primitives = EthPrimitives>>>(
+    ctx: &ExExContext<Node>,
+    chain: &Chain<EthPrimitives>,
+) -> eyre::Result<Vec<BlockRows>> {
+    let mut changesets = BTreeMap::new();
+    for block in chain.blocks_iter() {
+        let number = block.number();
+        if wiped_addresses(chain, number).is_empty() {
+            continue;
+        }
+        let changes = ctx
+            .provider()
+            .storage_changeset(number)?
+            .into_iter()
+            .map(|(block_address, entry)| {
+                (
+                    block_address.address(),
+                    U256::from_be_bytes(entry.key.0),
+                    entry.value,
+                )
+            })
+            .collect::<Vec<_>>();
+        changesets.insert(number, changes);
+    }
+    extract_chain_with_storage(chain, &changesets)
+}
+
 /// Extracts SQLite rows for every block in a committed chain.
 pub fn extract_chain(chain: &Chain<EthPrimitives>) -> eyre::Result<Vec<BlockRows>> {
+    extract_chain_with_storage(chain, &BTreeMap::new())
+}
+
+fn extract_chain_with_storage(
+    chain: &Chain<EthPrimitives>,
+    storage_changesets: &BTreeMap<u64, Vec<(Address, U256, U256)>>,
+) -> eyre::Result<Vec<BlockRows>> {
     let first_block = chain.first().number();
     let mut rows = Vec::with_capacity(chain.len());
 
@@ -134,8 +171,13 @@ pub fn extract_chain(chain: &Chain<EthPrimitives>) -> eyre::Result<Vec<BlockRows
             });
         }
 
-        let (account_changes, storage_changes) =
-            extract_state_rows(chain, number, first_block, &hash)?;
+        let (account_changes, storage_changes) = extract_state_rows(
+            chain,
+            number,
+            first_block,
+            &hash,
+            storage_changesets.get(&number).map(Vec::as_slice),
+        )?;
 
         rows.push(BlockRows {
             block: BlockRow {
@@ -164,12 +206,35 @@ fn reverted_refs(chain: &Chain<EthPrimitives>) -> Vec<RevertedBlockRef> {
         .collect()
 }
 
+fn wiped_addresses(chain: &Chain<EthPrimitives>, block_number: u64) -> BTreeSet<Address> {
+    let first_block = chain.first().number();
+    let index = (block_number - first_block) as usize;
+    chain
+        .execution_outcome()
+        .bundle
+        .reverts
+        .get(index)
+        .into_iter()
+        .flatten()
+        .filter(|(_, revert)| revert.wipe_storage)
+        .map(|(address, _)| *address)
+        .collect()
+}
+
 fn extract_state_rows(
     chain: &Chain<EthPrimitives>,
     block_number: u64,
     first_block: u64,
     block_hash: &str,
+    persisted_storage: Option<&[(Address, U256, U256)]>,
 ) -> eyre::Result<(Vec<AccountChangeRow>, Vec<StorageChangeRow>)> {
+    let wiped = wiped_addresses(chain, block_number);
+    if !wiped.is_empty() && persisted_storage.is_none() {
+        return Err(eyre::eyre!(
+            "missing persisted storage changeset for wiped block {block_number}"
+        ));
+    }
+    let persisted_storage = persisted_storage.unwrap_or(&[]);
     let current = chain
         .execution_outcome_at_block(block_number)
         .ok_or_else(|| eyre::eyre!("missing execution outcome for block {block_number}"))?;
@@ -235,19 +300,37 @@ fn extract_state_rows(
         if let Some(previous_account) = previous_account {
             slots.extend(previous_account.storage.keys().copied());
         }
+        slots.extend(
+            persisted_storage
+                .iter()
+                .filter(|(persisted_address, _, _)| *persisted_address == address)
+                .map(|(_, slot, _)| *slot),
+        );
 
         for slot in slots {
             let current_slot = current_account.and_then(|account| account.storage.get(&slot));
             let previous_slot = previous_account.and_then(|account| account.storage.get(&slot));
 
-            let old_value = previous_slot
-                .map(|slot| slot.present_value())
+            let persisted_old = persisted_storage
+                .iter()
+                .find(|(persisted_address, persisted_slot, _)| {
+                    *persisted_address == address && *persisted_slot == slot
+                })
+                .map(|(_, _, value)| *value);
+            let old_value = persisted_old
+                .or_else(|| previous_slot.map(|slot| slot.present_value()))
                 .or_else(|| current_slot.map(|slot| slot.original_value()))
                 .unwrap_or_default();
-            let new_value = current_slot
-                .map(|slot| slot.present_value())
-                .or_else(|| previous_slot.map(|slot| slot.original_value()))
-                .unwrap_or_default();
+            let account_destroyed = current_account
+                .and_then(|account| account.info.as_ref())
+                .is_none();
+            let new_value = if wiped.contains(&address) && account_destroyed {
+                U256::ZERO
+            } else {
+                current_slot
+                    .map(|slot| slot.present_value())
+                    .unwrap_or_default()
+            };
 
             if old_value != new_value {
                 storage_changes.push(StorageChangeRow {

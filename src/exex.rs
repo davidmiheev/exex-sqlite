@@ -36,12 +36,17 @@ pub async fn sqlite_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = 
         info!(hash = %hash, "starting from genesis");
         ExExHead::new(BlockNumHash::new(0, hash))
     };
-    ctx.catch_up_notifications_with_head(head)?;
-    ctx.notifications
-        .set_backfill_thresholds(ExecutionStageThresholds {
-            max_blocks: Some(1),
-            ..Default::default()
-        });
+    ctx.send_finished_height(head.block)?;
+    if head.block.number < ctx.head.number {
+        ctx.catch_up_notifications_with_head(head)?;
+        ctx.notifications
+            .set_backfill_thresholds(ExecutionStageThresholds {
+                max_blocks: Some(1),
+                ..Default::default()
+            });
+    } else {
+        ctx.set_notifications_without_head();
+    }
 
     while let Some(notification) = ctx.notifications.try_next().await? {
         match &notification {

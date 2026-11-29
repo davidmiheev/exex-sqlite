@@ -18,7 +18,7 @@ Sync a testnet node (reth plus Lighthouse). Then write an Execution Extension th
 
 ## Current implementation
 
-The binary installs a `sqlite` execution extension into reth. It logs every commit, revert, and reorg notification; writes block headers, transactions, receipts, account changes, and storage changes to SQLite; removes exact reverted block hashes before writing replacement blocks; and reports each committed tip back to reth with `FinishedHeight` so pruning can advance.
+The binary installs a `sqlite` execution extension into reth. It logs every commit, revert, and reorg notification; writes block headers, transactions, receipts, account changes, and storage changes to SQLite; removes exact reverted block hashes before writing replacement blocks; and reports each committed tip back to reth with `FinishedHeight` so pruning can advance. On restart, the extension resumes from the SQLite tip and uses reth backfill notifications to catch up.
 
 Tables:
 

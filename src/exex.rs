@@ -1,10 +1,12 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
 use alloy_consensus::BlockHeader;
+use alloy_eips::BlockNumHash;
+use alloy_primitives::B256;
 use futures::TryStreamExt;
 use reth_ethereum::{
     EthPrimitives,
-    exex::{ExExContext, ExExEvent, ExExNotification},
+    exex::{ExExContext, ExExEvent, ExExHead, ExExNotification},
     node::api::{FullNodeComponents, NodeTypes},
 };
 use reth_execution_types::Chain;
@@ -22,6 +24,13 @@ pub async fn sqlite_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = 
 ) -> eyre::Result<()> {
     let mut store = SqliteStore::open(&database_path)?;
     info!(path = %database_path.display(), "sqlite ExEx started");
+
+    if let Some((number, hash)) = store.processed_tip()? {
+        let hash = hash.parse::<B256>()?;
+        let head = ExExHead::new(BlockNumHash::new(number, hash));
+        info!(number, hash = %hash, "resuming from sqlite tip");
+        ctx.catch_up_notifications_with_head(head)?;
+    }
 
     while let Some(notification) = ctx.notifications.try_next().await? {
         match &notification {

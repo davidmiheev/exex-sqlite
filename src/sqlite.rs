@@ -140,22 +140,36 @@ impl SqliteStore {
 
     /// Returns the highest processed block number recorded in the database.
     pub fn processed_height(&self) -> Result<Option<u64>, StoreError> {
-        let value = self
-            .connection
-            .query_row(
-                "SELECT value FROM meta WHERE key = 'last_processed_number'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        value
-            .map(|value| {
-                value.parse::<u64>().map_err(|_| StoreError::InvalidMeta {
+        Ok(self.processed_tip()?.map(|(number, _)| number))
+    }
+
+    /// Returns the highest processed block number and hash recorded in the database.
+    pub fn processed_tip(&self) -> Result<Option<(u64, String)>, StoreError> {
+        let number = self.meta_value("last_processed_number")?;
+        let hash = self.meta_value("last_processed_hash")?;
+        match (number, hash) {
+            (Some(number), Some(hash)) => {
+                let number = number.parse::<u64>().map_err(|_| StoreError::InvalidMeta {
                     key: "last_processed_number",
-                    value,
-                })
+                    value: number,
+                })?;
+                Ok(Some((number, hash)))
+            }
+            (None, None) => Ok(None),
+            (number, hash) => Err(StoreError::InvalidMeta {
+                key: "last_processed_tip",
+                value: format!("number={number:?}, hash={hash:?}"),
+            }),
+        }
+    }
+
+    fn meta_value(&self, key: &str) -> Result<Option<String>, StoreError> {
+        self.connection
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                row.get(0)
             })
-            .transpose()
+            .optional()
+            .map_err(Into::into)
     }
 }
 

@@ -1,0 +1,206 @@
+use std::{collections::BTreeSet, path::PathBuf};
+
+use alloy_consensus::BlockHeader;
+use futures::TryStreamExt;
+use reth_ethereum::{
+    EthPrimitives,
+    exex::{ExExContext, ExExEvent, ExExNotification},
+    node::api::{FullNodeComponents, NodeTypes},
+};
+use reth_execution_types::Chain;
+use tracing::info;
+
+use crate::{
+    AccountChangeRow, BlockRow, BlockRows, RevertedBlockRef, SqliteStore, StorageChangeRow,
+    TransactionRow,
+};
+
+/// Runs the SQLite execution extension.
+pub async fn sqlite_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = EthPrimitives>>>(
+    mut ctx: ExExContext<Node>,
+    database_path: PathBuf,
+) -> eyre::Result<()> {
+    let mut store = SqliteStore::open(&database_path)?;
+    info!(path = %database_path.display(), "sqlite ExEx started");
+
+    while let Some(notification) = ctx.notifications.try_next().await? {
+        match &notification {
+            ExExNotification::ChainCommitted { new } => {
+                info!(chain = ?new.range(), blocks = new.len(), "received committed chain");
+                let rows = extract_chain(new.as_ref())?;
+                store.write_chain(&rows)?;
+            }
+            ExExNotification::ChainReorged { old, new } => {
+                info!(from_chain = ?old.range(), to_chain = ?new.range(), "received reorg");
+                let reverted = reverted_refs(old.as_ref());
+                let rows = extract_chain(new.as_ref())?;
+                store.replace_chain(&reverted, &rows)?;
+            }
+            ExExNotification::ChainReverted { old } => {
+                info!(reverted_chain = ?old.range(), "received revert");
+                store.revert_chain(&reverted_refs(old.as_ref()))?;
+            }
+        }
+
+        if let Some(committed_chain) = notification.committed_chain() {
+            ctx.events
+                .send(ExExEvent::FinishedHeight(committed_chain.tip().num_hash()))?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Extracts SQLite rows for every block in a committed chain.
+pub fn extract_chain(chain: &Chain<EthPrimitives>) -> eyre::Result<Vec<BlockRows>> {
+    let first_block = chain.first().number();
+    let mut rows = Vec::with_capacity(chain.len());
+
+    for (block, receipts) in chain.blocks_and_receipts() {
+        let number = block.number();
+        let hash = block.hash().to_string();
+        let mut transactions = Vec::new();
+
+        for (tx_index, (tx, receipt)) in
+            block.body().transactions().zip(receipts.iter()).enumerate()
+        {
+            transactions.push(TransactionRow {
+                block_number: number,
+                block_hash: hash.clone(),
+                tx_index: tx_index as u64,
+                tx_hash: tx.tx_hash().to_string(),
+                json: serde_json::to_string(tx)?,
+                receipt_json: Some(serde_json::to_string(receipt)?),
+            });
+        }
+
+        let (account_changes, storage_changes) =
+            extract_state_rows(chain, number, first_block, &hash)?;
+
+        rows.push(BlockRows {
+            block: BlockRow {
+                number,
+                hash,
+                parent_hash: block.parent_hash().to_string(),
+                timestamp: block.timestamp(),
+                json: serde_json::to_string(block.header())?,
+            },
+            transactions,
+            account_changes,
+            storage_changes,
+        });
+    }
+
+    Ok(rows)
+}
+
+fn reverted_refs(chain: &Chain<EthPrimitives>) -> Vec<RevertedBlockRef> {
+    chain
+        .blocks_iter()
+        .map(|block| RevertedBlockRef {
+            number: block.number(),
+            hash: block.hash().to_string(),
+        })
+        .collect()
+}
+
+fn extract_state_rows(
+    chain: &Chain<EthPrimitives>,
+    block_number: u64,
+    first_block: u64,
+    block_hash: &str,
+) -> eyre::Result<(Vec<AccountChangeRow>, Vec<StorageChangeRow>)> {
+    let current = chain
+        .execution_outcome_at_block(block_number)
+        .ok_or_else(|| eyre::eyre!("missing execution outcome for block {block_number}"))?;
+    let previous = if block_number == first_block {
+        None
+    } else {
+        Some(
+            chain
+                .execution_outcome_at_block(block_number - 1)
+                .ok_or_else(|| {
+                    eyre::eyre!("missing execution outcome for block {}", block_number - 1)
+                })?,
+        )
+    };
+
+    let mut addresses = BTreeSet::new();
+    addresses.extend(current.bundle.state.keys().copied());
+    if let Some(previous) = &previous {
+        addresses.extend(previous.bundle.state.keys().copied());
+    }
+
+    let mut account_changes = Vec::new();
+    let mut storage_changes = Vec::new();
+
+    for address in addresses {
+        let current_account = current.bundle.state.get(&address);
+        let previous_account = previous
+            .as_ref()
+            .and_then(|outcome| outcome.bundle.state.get(&address));
+
+        let old_info = if let Some(previous_account) = previous_account {
+            previous_account.info.as_ref()
+        } else {
+            current_account.and_then(|account| account.original_info.as_ref())
+        };
+        let new_info = if let Some(current_account) = current_account {
+            current_account.info.as_ref()
+        } else {
+            previous_account.and_then(|account| account.original_info.as_ref())
+        };
+
+        if old_info != new_info {
+            account_changes.push(AccountChangeRow {
+                block_number,
+                block_hash: block_hash.to_string(),
+                address: address.to_string(),
+                old_nonce: old_info.map(|info| info.nonce),
+                new_nonce: new_info.map(|info| info.nonce),
+                old_balance: old_info.map(|info| info.balance.to_string()),
+                new_balance: new_info.map(|info| info.balance.to_string()),
+                old_code_hash: old_info.map(|info| info.code_hash.to_string()),
+                new_code_hash: new_info.map(|info| info.code_hash.to_string()),
+                status: current_account
+                    .map(|account| format!("{:?}", account.status))
+                    .unwrap_or_else(|| "Reverted".to_string()),
+            });
+        }
+
+        let mut slots = BTreeSet::new();
+        if let Some(current_account) = current_account {
+            slots.extend(current_account.storage.keys().copied());
+        }
+        if let Some(previous_account) = previous_account {
+            slots.extend(previous_account.storage.keys().copied());
+        }
+
+        for slot in slots {
+            let current_slot = current_account.and_then(|account| account.storage.get(&slot));
+            let previous_slot = previous_account.and_then(|account| account.storage.get(&slot));
+
+            let old_value = previous_slot
+                .map(|slot| slot.present_value())
+                .or_else(|| current_slot.map(|slot| slot.original_value()))
+                .unwrap_or_default();
+            let new_value = current_slot
+                .map(|slot| slot.present_value())
+                .or_else(|| previous_slot.map(|slot| slot.original_value()))
+                .unwrap_or_default();
+
+            if old_value != new_value {
+                storage_changes.push(StorageChangeRow {
+                    block_number,
+                    block_hash: block_hash.to_string(),
+                    address: address.to_string(),
+                    slot: slot.to_string(),
+                    old_value: old_value.to_string(),
+                    new_value: new_value.to_string(),
+                });
+            }
+        }
+    }
+
+    Ok((account_changes, storage_changes))
+}

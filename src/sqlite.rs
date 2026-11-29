@@ -140,9 +140,11 @@ impl SqliteStore {
     pub fn processed_height(&self) -> Result<Option<u64>, StoreError> {
         let value = self
             .connection
-            .query_row("SELECT value FROM meta WHERE key = 'last_processed_number'", [], |row| {
-                row.get::<_, String>(0)
-            })
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'last_processed_number'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
             .optional()?;
         value
             .map(|value| {
@@ -176,8 +178,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     tx_hash TEXT NOT NULL,
     json TEXT NOT NULL,
     receipt_json TEXT,
-    PRIMARY KEY (block_number, tx_index),
-    FOREIGN KEY (block_number) REFERENCES blocks(number) ON DELETE CASCADE
+    PRIMARY KEY (block_number, tx_index)
 );
 
 CREATE TABLE IF NOT EXISTS account_changes (
@@ -191,8 +192,7 @@ CREATE TABLE IF NOT EXISTS account_changes (
     old_code_hash TEXT,
     new_code_hash TEXT,
     status TEXT NOT NULL,
-    PRIMARY KEY (block_number, address),
-    FOREIGN KEY (block_number) REFERENCES blocks(number) ON DELETE CASCADE
+    PRIMARY KEY (block_number, address)
 );
 
 CREATE TABLE IF NOT EXISTS storage_changes (
@@ -202,8 +202,7 @@ CREATE TABLE IF NOT EXISTS storage_changes (
     slot TEXT NOT NULL,
     old_value TEXT NOT NULL,
     new_value TEXT NOT NULL,
-    PRIMARY KEY (block_number, address, slot),
-    FOREIGN KEY (block_number) REFERENCES blocks(number) ON DELETE CASCADE
+    PRIMARY KEY (block_number, address, slot)
 );
 
 CREATE INDEX IF NOT EXISTS transactions_hash_idx ON transactions(tx_hash);
@@ -291,6 +290,12 @@ fn delete_reverted(
     reverted: &[RevertedBlockRef],
 ) -> Result<(), rusqlite::Error> {
     for block in reverted {
+        for table in ["transactions", "account_changes", "storage_changes"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE block_number = ?1 AND block_hash = ?2"),
+                params![block.number, block.hash],
+            )?;
+        }
         tx.execute(
             "DELETE FROM blocks WHERE number = ?1 AND hash = ?2",
             params![block.number, block.hash],
@@ -346,12 +351,17 @@ mod tests {
     #[test]
     fn writes_and_reverts_blocks() {
         let mut store = SqliteStore::open_in_memory().unwrap();
-        store.write_chain(&[block(1, "0xa"), block(2, "0xb")]).unwrap();
+        store
+            .write_chain(&[block(1, "0xa"), block(2, "0xb")])
+            .unwrap();
         assert_eq!(store.processed_height().unwrap(), Some(2));
 
         store
             .replace_chain(
-                &[RevertedBlockRef { number: 2, hash: "0xb".to_string() }],
+                &[RevertedBlockRef {
+                    number: 2,
+                    hash: "0xb".to_string(),
+                }],
                 &[block(2, "0xc")],
             )
             .unwrap();
@@ -369,7 +379,10 @@ mod tests {
         let mut store = SqliteStore::open_in_memory().unwrap();
         store.write_block(&block(1, "0xa")).unwrap();
         store
-            .revert_chain(&[RevertedBlockRef { number: 1, hash: "0xwrong".to_string() }])
+            .revert_chain(&[RevertedBlockRef {
+                number: 1,
+                hash: "0xwrong".to_string(),
+            }])
             .unwrap();
 
         let count: u64 = store

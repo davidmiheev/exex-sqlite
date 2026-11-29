@@ -9,11 +9,54 @@ Part of a set of small Rust projects for learning how web3 works from the inside
 | Area | Execution |
 | Effort | 2 to 3 weekends |
 | Route | Shortest route (core mechanisms) |
-| Status | Not started |
+| Status | In progress |
 
 ## What you build
 
 Sync a testnet node (reth plus Lighthouse). Then write an Execution Extension that streams each committed block's state changes into SQLite or Parquet and handles reorgs.
+
+
+## Current implementation
+
+The binary installs a `sqlite` execution extension into reth. It logs every commit, revert, and reorg notification; writes block headers, transactions, receipts, account changes, and storage changes to SQLite; removes exact reverted block hashes before writing replacement blocks; and reports each committed tip back to reth with `FinishedHeight` so pruning can advance.
+
+Tables:
+
+- `meta`: last processed block number and hash.
+- `blocks`: canonical headers keyed by number, with hash, parent hash, timestamp, and the full header JSON.
+- `transactions`: transactions keyed by `(block_number, tx_index)`, with transaction hash plus transaction and receipt JSON.
+- `account_changes`: nonce, balance, code hash, and account status keyed by `(block_number, address)`.
+- `storage_changes`: old and new slot values keyed by `(block_number, address, slot)`.
+
+The SQLite path defaults to `exex.sqlite`; override it with `EXEX_SQLITE_PATH`.
+
+## Run against a testnet
+
+Generate a shared Engine API secret, start this reth binary, then connect Lighthouse to its authenticated Engine API endpoint:
+
+```sh
+mkdir -p .testnet
+openssl rand -hex 32 > .testnet/jwtsecret
+
+EXEX_SQLITE_PATH=.testnet/exex.sqlite cargo run --release -- node \
+  --chain sepolia \
+  --datadir .testnet/reth \
+  --authrpc.addr 127.0.0.1 \
+  --authrpc.port 8551 \
+  --authrpc.jwtsecret .testnet/jwtsecret
+
+lighthouse bn \
+  --network sepolia \
+  --datadir .testnet/lighthouse \
+  --execution-endpoint http://127.0.0.1:8551 \
+  --execution-jwt .testnet/jwtsecret
+```
+
+Run the SQLite-only unit tests without compiling reth:
+
+```sh
+cargo test --lib --no-default-features
+```
 
 ## What you learn
 

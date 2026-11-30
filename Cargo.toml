@@ -1,0 +1,56 @@
+[package]
+name = "exex-sqlite"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/davidmiheev/exex-sqlite"
+
+[features]
+default = ["reth"]
+reth = [
+    "dep:reth-ethereum",
+    "dep:reth-execution-types",
+    "dep:reth-stages-types",
+    "dep:reth-storage-api",
+    "dep:alloy-consensus",
+    "dep:alloy-eips",
+    "dep:alloy-primitives",
+    "dep:futures",
+    "dep:tracing",
+]
+
+[dependencies]
+eyre = "0.6"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = "1"
+thiserror = "2"
+
+# reth integration
+reth-ethereum = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0", features = ["full", "cli"], optional = true }
+reth-execution-types = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0", features = ["serde"], optional = true }
+reth-stages-types = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0", optional = true }
+reth-storage-api = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0", optional = true }
+alloy-consensus = { version = "2.5.0", features = ["serde"], optional = true }
+alloy-eips = { version = "2.5.0", optional = true }
+alloy-primitives = { version = "1.6.1", optional = true }
+futures = { version = "0.3", optional = true }
+tracing = { version = "0.1", optional = true }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "exex-sqlite"
+path = "src/main.rs"
+required-features = ["reth"]
+
+[patch.crates-io]
+reth-codecs = { git = "https://github.com/paradigmxyz/reth-core", rev = "275ce4cf5befeb9f1e8acd935ff2882d2d25fc61" }
+reth-codecs-derive = { git = "https://github.com/paradigmxyz/reth-core", rev = "275ce4cf5befeb9f1e8acd935ff2882d2d25fc61" }
+reth-primitives-traits = { git = "https://github.com/paradigmxyz/reth-core", rev = "275ce4cf5befeb9f1e8acd935ff2882d2d25fc61" }
+reth-rpc-traits = { git = "https://github.com/paradigmxyz/reth-core", rev = "275ce4cf5befeb9f1e8acd935ff2882d2d25fc61" }
+reth-zstd-compressors = { git = "https://github.com/paradigmxyz/reth-core", rev = "275ce4cf5befeb9f1e8acd935ff2882d2d25fc61" }
+
+[patch."https://github.com/alloy-rs/evm2"]
+evm2 = { git = "https://github.com/DaniPopes/evm2", rev = "66687c18b34d3bdbb899f5eb7605070615c03475" }
+evm2-inspectors = { git = "https://github.com/DaniPopes/evm2", rev = "66687c18b34d3bdbb899f5eb7605070615c03475" }

@@ -347,3 +347,82 @@ fn extract_state_rows(
 
     Ok((account_changes, storage_changes))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy_consensus::Header;
+    use alloy_eips::eip7685::Requests;
+    use reth_ethereum::{
+        Block, BlockBody,
+        primitives::RecoveredBlock,
+        trie::bundle_state::{
+            AccountInfoRevert, AccountRevert, AccountStatus, BundleAccount, BundleState, Reverts,
+        },
+    };
+    use reth_execution_types::ExecutionOutcome;
+
+    fn empty_block(number: u64, hash: B256, parent_hash: B256) -> RecoveredBlock<Block> {
+        let header = Header {
+            number,
+            parent_hash,
+            timestamp: number,
+            ..Default::default()
+        };
+        RecoveredBlock::new(Block::new(header, BlockBody::default()), vec![], hash)
+    }
+
+    fn wiped_chain(address: Address) -> Chain<EthPrimitives> {
+        let hash = B256::repeat_byte(0x11);
+        let block = empty_block(1, hash, B256::ZERO);
+        let account = BundleAccount::new(None, None, Default::default(), AccountStatus::Destroyed);
+        let revert = AccountRevert {
+            account: AccountInfoRevert::DoNothing,
+            storage: Default::default(),
+            previous_status: AccountStatus::Loaded,
+            wipe_storage: true,
+        };
+        let bundle = BundleState {
+            state: [(address, account)].into_iter().collect(),
+            reverts: Reverts::new(vec![vec![(address, revert)]]),
+            ..Default::default()
+        };
+        let outcome = ExecutionOutcome::new(bundle, vec![vec![]], 1, vec![Requests::default()]);
+        Chain::new([block], outcome, Default::default())
+    }
+
+    #[test]
+    fn extraction_records_enumerated_wiped_storage() {
+        let address = Address::repeat_byte(0x22);
+        let slot = U256::from(42);
+        let chain = wiped_chain(address);
+        let changesets = BTreeMap::from([(1, vec![(address, slot, U256::from(7))])]);
+
+        let rows = extract_chain_with_storage(&chain, &changesets).unwrap();
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].storage_changes.len(), 1);
+        let change = &rows[0].storage_changes[0];
+        assert_eq!(change.address, address.to_string());
+        assert_eq!(change.slot, slot.to_string());
+        assert_eq!(change.old_value, "7");
+        assert_eq!(change.new_value, "0");
+
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        store.write_chain(&rows).unwrap();
+        assert_eq!(store.processed_height().unwrap(), Some(1));
+    }
+
+    #[test]
+    fn extraction_rejects_wipe_without_persisted_changeset() {
+        let chain = wiped_chain(Address::repeat_byte(0x22));
+
+        let error = extract_chain(&chain).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("missing persisted storage changeset")
+        );
+    }
+}

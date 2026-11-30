@@ -53,10 +53,10 @@ lighthouse bn \
   --execution-jwt .testnet/jwtsecret
 ```
 
-Run the SQLite-only unit tests without compiling reth:
+Run the unit tests, including execution-extension state extraction:
 
 ```sh
-cargo test --lib --no-default-features
+cargo test --lib
 ```
 
 ## What you learn
